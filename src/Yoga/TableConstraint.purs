@@ -13,7 +13,7 @@ import TLDR.Combinators (ParseAndThenIgnore)
 import TLDR.Combinators as C
 import TLDR.Combinators.Class (class FailOnFail, class Parse)
 import TLDR.List (Cons, Nil) as T
-import TLDR.Matchers (type (&&&), type (|||))
+import TLDR.Matchers (type (&&&), type (|||), Match09)
 import TLDR.Matchers as M
 import TLDR.Result (Success)
 import TLDR.Sugar (Bracket, L1, WSM, WS)
@@ -47,7 +47,8 @@ createTableWithUniqueConstraint constraintName _ _ = do
       constraint = if null columnNames then "" else ", CONSTRAINT " <> constraintName <> " UNIQUE (" <> intercalate ", " columnNames <> "))"
   SCU.dropRight 1 ddl <> constraint
 
-test2 = createTableWithUniqueConstraint "my constraint" (Proxy @EventsTable) (Proxy @"(id, title, view_count)")
+testTable :: String
+testTable = createTableWithUniqueConstraint "my constraint" (Proxy @EventsTable) (Proxy @"(id, title, view_count)")
 
 -- convert parsed type-level input to term-level array 
 class EvalColumnNames :: Type -> Constraint
@@ -102,41 +103,30 @@ tryPVEValidRows = parseValidateEval @ValidRows
 tryPVEInvalidRows = parseValidateEval @InvalidRows
 
 -- | Parsing
-parseText :: forall @parser @input result 
+parseText :: forall @parser input result 
    . Parse input parser Unit result Unit 
   => FailOnFail result
-  => Unit
-  -> Proxy result
-parseText _ = Proxy
+  => EvalColumnNames result 
+  => Proxy input
+  -> Array String
+parseText _ = evalColumnNames (Proxy @result)
 
 -- Parsing Table Constraint Columns
-type ParseColumnNames = WS 
-  $ Bracket LParens ParseList RParens
+type ParseColumnNames = WS $ Bracket LParens ParseList RParens
+type ParseList = WS $ C.SepBy ParseFieldName (WSM Comma)
 
-type ParseList = WS 
-  $ C.SepBy ParseFieldNameImp (WSM Comma)
+type StartChar = M.Matchaz    ||| Underscore
+type BodyChar  = M.MatchAlpha ||| Underscore
+type MultiCharFieldName = StartChar &&& M.Some BodyChar &&& M.Many Match09
+type ParseFieldName = WS $  (MultiCharFieldName |||M.Matchaz) 
 
-type ParseFieldName = ParseAndThenIgnore ParseFieldNameImp M.EOF
-
-type ParseFieldNameImp = WS 
-    $ UnderscoreORaz
-  &&& (M.Many UnderscoreORAZ) 
-  &&& (M.Many M.Match09)
-
-type UnderscoreORaz 
-    = M.Matchaz 
-  ||| Underscore
-
-type UnderscoreORAZ 
-    = M.MatchAlpha 
-  ||| Underscore
-
-type LParens = L1 "("
-type RParens = L1 ")"
-type Comma = L1 ","
+type LParens    = L1 "("
+type RParens    = L1 ")"
+type Comma      = L1 ","
 type Underscore = L1 "_"
 
---testname = parseText @ParseFieldName @"_id" 
+testname :: Array String
+testname = parseText @ParseFieldName (Proxy @"_id")
 
 data Titty = Titty 
 
@@ -163,11 +153,26 @@ type P7 = " (      id2   )"
 type P8 = " (     time, mellons]"
 type P9 = " (     mellons)"
 
-test1 = parseText @ParseColumnNames @"(fkkkDDl, slsls )" unit
---test2 = parseText @ParseColumnNames @"[this,should,not,work]" unit
-test3 = parseText @ParseColumnNames @" (this,    should,   work )  " unit
-test4 = parseText @ParseColumnNames @"(this,    should,   workToo )" unit
---test5 = parseText @ParseColumnNames @" (this,   should, not , Work)" unit
-test6 = parseText @ParseColumnNames @" (this,   should, oWork)" unit
---test7 = parseText @ParseColumnNames @" (this,   should, not ,, oWork)" unit
---test8 = parseText @ParseColumnNames @" (this,   should, not ,, oWork" unit
+test1 :: Array String
+test1 = parseText @ParseColumnNames (Proxy @"(fkkkDDl, slsls )") 
+
+--test2 :: Array String
+--test2 = parseText @ParseColumnNames (Proxy @"[this,should,not,work]")
+
+test3 :: Array String
+test3 = parseText @ParseColumnNames (Proxy @" (this,    should,   work )  ") 
+
+test4 :: Array String
+test4 = parseText @ParseColumnNames (Proxy @"(this,    should,   workToo )")
+
+--test5 :: Array String
+--test5 = parseText @ParseColumnNames (Proxy @" (this,   should, not , Work)")
+
+test6 :: Array String
+test6 = parseText @ParseColumnNames (Proxy @" (this,   should, oWork)")
+
+--test7 :: Array String
+--test7 = parseText @ParseColumnNames (Proxy @" (this,   should, not ,, oWork)") 
+
+--test8 :: Array String
+--test8 = parseText @ParseColumnNames (Proxy @" (this,   should, not ,, oWork")
