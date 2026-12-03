@@ -463,11 +463,6 @@ createTableDDLIfNotExists = do
   let ddl = createTableDDL @a
   "CREATE TABLE IF NOT EXISTS" <> SCU.drop 12 ddl
 
-createTableWithUniqueConstraint :: forall @a. CreateTableDDL a => String -> Array String -> String
-createTableWithUniqueConstraint constraintName columnNames = do
-  let ddl = createTableDDL @a
-  SCU.dropRight 1 ddl <> ", CONSTRAINT " <> constraintName <> " UNIQUE (" <> intercalate ", " columnNames <> "))"
-
 -- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 -- INSERT SQL generation
 -- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

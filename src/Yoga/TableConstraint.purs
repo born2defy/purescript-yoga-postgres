@@ -1,15 +1,12 @@
 module Yoga.TableConstraint where
 
 import Prelude
-
 import Data.Array (intercalate, null)
 import Data.DateTime (DateTime)
 import Data.String.CodeUnits as SCU
 import Data.Symbol (class IsSymbol, reflectSymbol)
-import Data.Time (Millisecond)
 import JS.BigInt (BigInt)
 import Prim.Row as Row
-import TLDR.Combinators (ParseAndThenIgnore)
 import TLDR.Combinators as C
 import TLDR.Combinators.Class (class FailOnFail, class Parse)
 import TLDR.List (Cons, Nil) as T
@@ -47,8 +44,33 @@ createTableWithUniqueConstraint constraintName _ _ = do
       constraint = if null columnNames then "" else ", CONSTRAINT " <> constraintName <> " UNIQUE (" <> intercalate ", " columnNames <> "))"
   SCU.dropRight 1 ddl <> constraint
 
+createTableWithUniqueConstraintIfNotExists :: forall input name rows result 
+   . Parse input ParseColumnNames Unit result Unit 
+  => FailOnFail result
+  => ValidateColumns result rows
+  => EvalColumnNames result 
+  => CreateTableDDL (Table name rows)
+  => String
+  -> Proxy (Table name rows)
+  -> Proxy input 
+  -> String
+createTableWithUniqueConstraintIfNotExists constraintName _ _ = do
+  let ddl = createTableDDL @(Table name rows)
+      columnNames = evalColumnNames (Proxy @result)
+      constraint = if null columnNames then "" else ", CONSTRAINT " <> constraintName <> " UNIQUE (" <> intercalate ", " columnNames <> "))"
+      clippedDDL = SCU.dropRight 1 $ SCU.drop 12 ddl-- drop 12 from front to add IF NOT EXISTS command, drop 1 from end to add unique table constraint
+  "CREATE TABLE IF NOT EXISTS" <> clippedDDL <> constraint
+
+createTableDDLIfNotExists :: forall @a. CreateTableDDL a => String
+createTableDDLIfNotExists = do
+  let ddl = createTableDDL @a
+  "CREATE TABLE IF NOT EXISTS" <> SCU.drop 12 ddl
+
 testTable :: String
 testTable = createTableWithUniqueConstraint "my constraint" (Proxy @EventsTable) (Proxy @"(id, title, view_count)")
+
+testTableIfNotExists :: String
+testTableIfNotExists = createTableWithUniqueConstraintIfNotExists "my constraint" (Proxy @EventsTable) (Proxy @"(id, title, view_count)")
 
 -- convert parsed type-level input to term-level array 
 class EvalColumnNames :: Type -> Constraint
@@ -99,17 +121,13 @@ parseValidateEval :: forall @rows @input result
   => Array String
 parseValidateEval = evalColumnNames (Proxy @result)
 
-tryPVEValidRows = parseValidateEval @ValidRows
-tryPVEInvalidRows = parseValidateEval @InvalidRows
-
 -- | Parsing
-parseText :: forall @parser input result 
+parseText :: forall @parser @input result 
    . Parse input parser Unit result Unit 
   => FailOnFail result
   => EvalColumnNames result 
-  => Proxy input
-  -> Array String
-parseText _ = evalColumnNames (Proxy @result)
+  => Array String
+parseText = evalColumnNames (Proxy @result)
 
 -- Parsing Table Constraint Columns
 type ParseColumnNames = WS $ Bracket LParens ParseList RParens
@@ -126,53 +144,29 @@ type Comma      = L1 ","
 type Underscore = L1 "_"
 
 testname :: Array String
-testname = parseText @ParseFieldName (Proxy @"_id")
-
-data Titty = Titty 
-
-type ValidRows = 
-  ( id :: Int
-  , time :: Millisecond
-  , mellons :: Array Titty
-  )
-
-type InvalidRows = 
-  ( id2 :: Int
-  , time :: Millisecond
-  , mellons :: Array Titty
-  )
+testname = parseText @ParseFieldName @"_id"
 
 --  tests
-type P1 = " ( id, time, mellons)"
-type P2 = " (     id, time, mellons)"
-type P3 = " (   , , id,   time, mellons )  "
-type P4 = " (   id, time, mellons.)"
-type P5 = " (     , id, time, mellons,)"
-type P6 = " (      id2, time, mellons)"
-type P7 = " (      id2   )"
-type P8 = " (     time, mellons]"
-type P9 = " (     mellons)"
-
 test1 :: Array String
-test1 = parseText @ParseColumnNames (Proxy @"(fkkkDDl, slsls )") 
+test1 = parseText @ParseColumnNames @"(fkkkDDl, slsls )"
 
---test2 :: Array String
---test2 = parseText @ParseColumnNames (Proxy @"[this,should,not,work]")
+-- test2 :: Array String
+-- test2 = parseText @ParseColumnNames @"[this,should,not,work]"
 
 test3 :: Array String
-test3 = parseText @ParseColumnNames (Proxy @" (this,    should,   work )  ") 
+test3 = parseText @ParseColumnNames @" (this,    should,   work )  "
 
 test4 :: Array String
-test4 = parseText @ParseColumnNames (Proxy @"(this,    should,   workToo )")
+test4 = parseText @ParseColumnNames @"(this,    should,   workToo )"
 
---test5 :: Array String
---test5 = parseText @ParseColumnNames (Proxy @" (this,   should, not , Work)")
+-- test5 :: Array String
+-- test5 = parseText @ParseColumnNames @" (this,   should, not , Work)"
 
 test6 :: Array String
-test6 = parseText @ParseColumnNames (Proxy @" (this,   should, oWork)")
+test6 = parseText @ParseColumnNames @" (this,   should, oWork)"
 
---test7 :: Array String
---test7 = parseText @ParseColumnNames (Proxy @" (this,   should, not ,, oWork)") 
+-- test7 :: Array String
+-- test7 = parseText @ParseColumnNames @" (this,   should, not ,, oWork)" 
 
---test8 :: Array String
---test8 = parseText @ParseColumnNames (Proxy @" (this,   should, not ,, oWork")
+-- test8 :: Array String
+-- test8 = parseText @ParseColumnNames @" (this,   should, not ,, oWork"
