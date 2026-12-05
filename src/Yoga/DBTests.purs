@@ -1,24 +1,96 @@
 module Yoga.DBTests where
 
 import Prelude
+import Yoga.Postgres.Schema
 
+import Data.DateTime (DateTime(..))
 import Data.Either (Either(..))
 import Data.Maybe (Maybe(..))
+import Data.Symbol (class IsSymbol, reflectSymbol)
 import Data.Time.Duration (Milliseconds(..))
 import Effect (Effect)
-import Effect.Aff (Aff, bracket, launchAff_, throwError, try)
+import Effect.Aff (Aff, bracket, joinFiber, launchAff, launchAff_, throwError, try)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Effect.Exception (error)
+import JS.BigInt (BigInt)
+import Prim.Boolean (True)
+import Test.Postgres.Behavioral as Behavioral
+import Test.Postgres.Schema as Schema
 import Test.Spec (Spec, around, describe, it)
 import Test.Spec.Assertions (shouldEqual, shouldSatisfy)
-import Test.Postgres.Behavioral as Behavioral
+import Test.Spec.Config (defaultConfig)
 import Test.Spec.Reporter.Console (consoleReporter)
 import Test.Spec.Runner (runSpec')
-import Test.Spec.Config (defaultConfig)
-import Yoga.Test.Docker as Docker
-import Test.Postgres.Schema as Schema
+import Type.Function (type (#))
+import Type.Prelude (Proxy(..))
+import Type.Proxy (Proxy)
 import Yoga.Postgres as PG
+import Yoga.Test.Docker as Docker
+
+main :: Effect Unit
+main = launchAff_ do
+  liftEffect $ log "\nStarting Postgres Integration Tests (with Docker)\n"
+
+  bracket
+    ( do
+        liftEffect $ log "Starting Postgres and waiting for it to be ready..."
+        Docker.startService (Docker.ComposeFile "docker-compose.test.yml") (Docker.Timeout (Milliseconds 30000.0))
+        liftEffect $ log "Postgres is ready!\n"
+    )
+    ( \_ -> do
+        liftEffect $ log "Cleanup attempting now"
+        Docker.stopService (Docker.ComposeFile "docker-compose.test.yml")
+        liftEffect $ log "Cleanup complete\n"
+    )
+    (\_ -> do 
+        liftEffect $ log "Running tests..."
+        runSpec' (defaultConfig { exit = false }) [consoleReporter] spec)
+
+runTestsOnDBSvc :: (PG.Connection -> Aff Unit) -> Effect Unit
+runTestsOnDBSvc runTests = launchAff_ do
+  liftEffect $ log "\nStarting Postgres Integration Tests (with Docker)\n"
+  bracket startDBSvcImp (run runTests) (\_ ->killDBSvcImp)
+  where
+    run dbtests _ = affLog "Running tests..." *> withPostgres dbtests
+
+startDBSvc :: Effect Unit
+startDBSvc = launchAff_ startDBSvcImp
+
+startDBSvcImp :: Aff Unit
+startDBSvcImp = do 
+  affLog "Starting Postgres and waiting for it to be ready..."
+  Docker.startService (Docker.ComposeFile "docker-compose.test.yml") (Docker.Timeout (Milliseconds 30000.0))
+  affLog "Postgres is ready!\n"
+
+killDBSvc :: Effect Unit
+killDBSvc = launchAff_ killDBSvcImp
+
+killDBSvcImp :: Aff Unit
+killDBSvcImp = do
+  affLog "\nStarting Postgres Integration Tests (with Docker)\n"
+  affLog "Cleanup attempting now"
+  Docker.stopService (Docker.ComposeFile "docker-compose.test.yml")
+  affLog "Cleanup complete\n"
+
+withDatabase :: (PG.Connection -> Aff Unit) -> Aff Unit
+withDatabase test = do
+  conn <- liftEffect $ PG.postgres
+    { host: testHost
+    , port: testPort
+    , database: testDatabase
+    , username: testUsername
+    , password: testPassword
+    }
+  -- Clean up test tables before each test
+  test conn
+  void $ PG.end conn
+
+runDBAction :: (PG.Connection -> Aff Unit) -> Effect Unit
+runDBAction = launchAff_ <<< withDatabase
+
+affLog :: String -> Aff Unit
+affLog = liftEffect <<< log
 
 -- Test configuration
 testHost :: PG.PostgresHost
@@ -77,6 +149,24 @@ setupTestTable conn = do
     conn
   pure unit
 
+-- | Typed Version
+type TestUsersTable = Table "test_users" 
+  ( id :: Int # PrimaryKey # AutoIncrement
+  , name :: String
+  , email :: Maybe String
+  , age :: Maybe Int
+  , active :: Boolean # Default True
+  --, metadata :: Jsonb
+  , created_at :: DateTime # DefaultExpr "now()"
+  )
+
+
+setupTestTableTyped :: PG.Connection -> Aff Unit
+setupTestTableTyped conn = do
+  void $ PG.executeSimple
+    (PG.SQL $createTableDDLIfNotExists @TestUsersTable)
+    conn  
+
 -- Helper to set up table with constraints
 setupTableWithConstraints :: PG.Connection -> Aff Unit
 setupTableWithConstraints conn = do
@@ -92,6 +182,83 @@ setupTableWithConstraints conn = do
     )
     conn
   pure unit
+
+-- | Typed Version
+type TestUsersTableConstrained = Table "test_users" 
+  ( id :: Int # PrimaryKey # AutoIncrement
+  , email :: String # Unique
+  , name :: String
+  )
+
+testUsers :: Proxy TestUsersTable
+testUsers = Proxy
+
+testUsersConstrained :: Proxy TestUsersTableConstrained
+testUsersConstrained = Proxy
+
+dropTableIfExists :: forall name row. IsSymbol name => Proxy (Table name row) -> PG.Connection -> Aff Unit
+dropTableIfExists _ conn = do
+  void $ PG.executeSimple
+    (PG.SQL $ "DROP TABLE IF EXISTS " <> reflectSymbol (Proxy @name) <> " CASCADE")
+    conn
+
+setupTableWithConstraintsTyped :: PG.Connection -> Aff Unit
+setupTableWithConstraintsTyped conn = do
+  void $ PG.executeSimple
+    (PG.SQL $createTableDDLIfNotExists @TestUsersTableConstrained)
+    conn  
+
+dbInsertTest :: PG.Connection -> Aff Unit
+dbInsertTest conn = do
+  count <- PG.execute 
+    (PG.SQL "INSERT INTO test_users (name, email) VALUES ($1, $2)")
+      [ PG.toPGValue "Alice"
+      , PG.toPGValue "alice@example.com" 
+      ]
+    conn
+  count `shouldEqual` 1
+  affLog $ "Count after first insert is: " <> show count
+
+  result <- PG.querySimple (PG.SQL "SELECT * FROM test_users") conn
+  result.count `shouldEqual` 1
+  affLog $ "Count aftrer selecting all records is: " <> show count
+
+dbWhereTest :: Int -> PG.Connection -> Aff Unit
+dbWhereTest age conn = do
+  _ <- PG.execute 
+      (PG.SQL "INSERT INTO test_users (name, email, age) VALUES ($1, $2, $3)")
+      [ PG.toPGValue "Bob"
+      , PG.toPGValue "bob@example.com"
+      , PG.toPGValue 30 
+      ]
+      conn
+
+  _ <- PG.execute 
+      (PG.SQL "INSERT INTO test_users (name, email, age) VALUES ($1, $2, $3)")
+      [ PG.toPGValue "Charlie"
+      , PG.toPGValue "charlie@example.com"
+      , PG.toPGValue 25 
+      ]
+    conn
+
+  result <- PG.query 
+    (PG.SQL "SELECT * FROM test_users WHERE age > $1")
+    [PG.toPGValue age]
+    conn
+--  result.count `shouldEqual` 1
+  affLog $ "Count aftrer selecting all records where age is greater than " <> show age <> "is: " <> show result.count
+
+dbUpdateTest :: PG.Connection -> Aff Unit
+dbUpdateTest conn = do
+  _ <- PG.execute (PG.SQL "INSERT INTO test_users (name, email) VALUES ($1, $2)")
+    [ PG.toPGValue "Diana", PG.toPGValue "diana@example.com" ]
+    conn
+
+  updateCount <- PG.execute (PG.SQL "UPDATE test_users SET email = $1 WHERE name = $2")
+    [ PG.toPGValue "diana.new@example.com", PG.toPGValue "Diana" ]
+    conn
+  updateCount `shouldEqual` 1
+  affLog $ "Count of updated records: " <> show updateCount
 
 spec :: Spec Unit
 spec = do
@@ -433,22 +600,3 @@ spec = do
 
           _ <- PG.deallocate stmtName conn
           pure unit
-
-main :: Effect Unit
-main = launchAff_ do
-  liftEffect $ log "\nStarting Postgres Integration Tests (with Docker)\n"
-
-  bracket
-    ( do
-        liftEffect $ log "Starting Postgres and waiting for it to be ready..."
-        Docker.startService (Docker.ComposeFile "docker-compose.test.yml") (Docker.Timeout (Milliseconds 30000.0))
-        liftEffect $ log "Postgres is ready!\n"
-    )
-    ( \_ -> do
-        liftEffect $ log "Cleanup attempting now"
-        Docker.stopService (Docker.ComposeFile "docker-compose.test.yml")
-        liftEffect $ log "Cleanup complete\n"
-    )
-    (\_ -> do 
-        liftEffect $ log "Running tests..."
-        runSpec' (defaultConfig { exit = false }) [consoleReporter] spec)
