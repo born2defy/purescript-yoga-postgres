@@ -1,19 +1,20 @@
 module Yoga.DBTests where
 
 import Prelude
-import Yoga.Postgres.Schema
 
-import Data.DateTime (DateTime(..))
+import Data.DateTime (DateTime)
 import Data.Either (Either(..))
+import Data.Foldable (traverse_)
 import Data.Maybe (Maybe(..))
 import Data.Symbol (class IsSymbol, reflectSymbol)
 import Data.Time.Duration (Milliseconds(..))
+import Data.Tuple.Nested (type (/\), (/\))
 import Effect (Effect)
-import Effect.Aff (Aff, bracket, joinFiber, launchAff, launchAff_, throwError, try)
+import Effect.Aff (Aff, bracket, launchAff_, throwError, try)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Effect.Exception (error)
-import JS.BigInt (BigInt)
+import Foreign (Foreign)
 import Prim.Boolean (True)
 import Test.Postgres.Behavioral as Behavioral
 import Test.Postgres.Schema as Schema
@@ -25,7 +26,9 @@ import Test.Spec.Runner (runSpec')
 import Type.Function (type (#))
 import Type.Prelude (Proxy(..))
 import Type.Proxy (Proxy)
+import Unsafe.Coerce (unsafeCoerce)
 import Yoga.Postgres as PG
+import Yoga.Postgres.Schema (class CreateTableDDL, AutoIncrement, Default, DefaultExpr, PrimaryKey, Table, Unique, createTableDDLIfNotExists)
 import Yoga.Test.Docker as Docker
 
 main :: Effect Unit
@@ -196,17 +199,70 @@ testUsers = Proxy
 testUsersConstrained :: Proxy TestUsersTableConstrained
 testUsersConstrained = Proxy
 
-dropTableIfExists :: forall name row. IsSymbol name => Proxy (Table name row) -> PG.Connection -> Aff Unit
-dropTableIfExists _ conn = do
-  void $ PG.executeSimple
-    (PG.SQL $ "DROP TABLE IF EXISTS " <> reflectSymbol (Proxy @name) <> " CASCADE")
-    conn
+class DropTableDDL :: Type -> Constraint
+class DropTableDDL a where
+  dropTableIfExistsDDL :: String
+instance IsSymbol name => DropTableDDL (Table name cols) where
+  dropTableIfExistsDDL = do
+    let tableName = reflectSymbol (Proxy :: Proxy name)
+    "DROP TABLE IF EXISTS " <> tableName <> " CASCADE"
+
+class IsTableDDL :: Type -> Constraint
+class IsTableDDL a where
+  createTable :: Proxy a -> PG.Connection -> Aff Unit
+  dropTableIfExists :: Proxy a -> PG.Connection -> Aff Unit
+
+instance (DropTableDDL table, CreateTableDDL table) => IsTableDDL table where
+  createTable _ conn = do
+    void $ PG.executeSimple (PG.SQL $ createTableDDLIfNotExists @table) conn
+  dropTableIfExists _ conn = do
+    void $ PG.executeSimple (PG.SQL $ dropTableIfExistsDDL @table) conn
+
+dropAndCreateTableIfExists :: forall table. IsTableDDL table => Proxy table -> PG.Connection -> Aff Unit
+dropAndCreateTableIfExists _ conn = void $ dropTableIfExists (Proxy @table) conn *> createTable (Proxy @table) conn
 
 setupTableWithConstraintsTyped :: PG.Connection -> Aff Unit
 setupTableWithConstraintsTyped conn = do
   void $ PG.executeSimple
     (PG.SQL $createTableDDLIfNotExists @TestUsersTableConstrained)
     conn  
+
+insertTestUsers :: String -> Int -> String -> PG.Connection -> Aff Unit
+insertTestUsers name age email conn = do
+  void $ PG.execute 
+      (PG.SQL "INSERT INTO test_users (name, email, age) VALUES ($1, $2, $3)")
+      [ PG.toPGValue name
+      , PG.toPGValue email
+      , PG.toPGValue age
+      ]
+      conn
+
+insertManyTestUsers :: Array (String /\ Int /\ String) -> PG.Connection -> Aff Unit
+insertManyTestUsers records conn = 
+  flip traverse_ records \(name /\ age /\ email) -> insertTestUsers name age email conn
+
+users :: Array (String /\ Int /\ String)
+users =
+  [ "Alice"       /\ 30 /\ "alice@example.com"
+  , "Bob"         /\ 25 /\ "bob@example.com"
+  , "Charlie"     /\ 45 /\ "charlie@example.com"
+  , "David"       /\ 57 /\ "david@example.com"
+  , "Edwad"       /\ 23 /\ "edwad@example.com"
+  , "FrankieBaby" /\ 19 /\ "frankiebaby@example.com"
+  , "Gary"        /\ 9  /\ "gary@example.com"
+  , "Hendry"      /\ 16 /\ "hendry@example.com"
+  , "Izzy"        /\ 3  /\ "izzy@example.com"
+  , "Jerry"       /\ 13 /\ "jerry@example.com"
+  , "Kyle"        /\ 97 /\ "kyle@example.com"
+  ]
+
+queryAllTestUsers :: PG.Connection -> Aff Unit
+queryAllTestUsers conn = do
+  result <- PG.querySimple (PG.SQL "SELECT * FROM test_users") conn
+  affLog $ "All test users count: " <> show result.count
+  -- affLog $ "All test users records: " <> (show $ map convert result.rows)
+  -- where convert :: Foreign -> String
+  --       convert = unsafeCoerce
 
 dbInsertTest :: PG.Connection -> Aff Unit
 dbInsertTest conn = do

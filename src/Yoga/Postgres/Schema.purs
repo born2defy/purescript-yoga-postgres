@@ -462,7 +462,6 @@ createTableDDLIfNotExists :: forall @a. CreateTableDDL a => String
 createTableDDLIfNotExists = do
   let ddl = createTableDDL @a
   "CREATE TABLE IF NOT EXISTS" <> SCU.drop 12 ddl
-
 -- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 -- INSERT SQL generation
 -- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
