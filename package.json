@@ -26,13 +26,14 @@
     "test:ts": "bun run test-with-docker.ts"
   },
   "dependencies": {
+    "js-yaml": "^5.6.0",
     "pg": "^8.11.0",
     "postgres": "^3.4.8",
     "uuid": "^13.0.0"
   },
   "devDependencies": {
-    "spago": "1.0.5",
-    "purescript": "0.15.17"
+    "purescript": "0.15.17",
+    "spago": "1.0.5"
   },
   "allowScripts": {
     "purescript@0.15.17": true,

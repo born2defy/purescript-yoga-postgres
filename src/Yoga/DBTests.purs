@@ -2,61 +2,48 @@ module Yoga.DBTests where
 
 import Prelude
 
+import Control.Monad.Except (runExcept)
 import Data.DateTime (DateTime)
-import Data.Either (Either(..))
+import Data.Either (Either(..), either, hush)
 import Data.Foldable (traverse_)
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Symbol (class IsSymbol, reflectSymbol)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Tuple.Nested (type (/\), (/\))
 import Effect (Effect)
-import Effect.Aff (Aff, bracket, launchAff_, throwError, try)
+import Effect.Aff (Aff, Error, attempt, launchAff_, throwError, try)
 import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Effect.Exception (error)
-import Foreign (Foreign)
+import Effect.Uncurried (EffectFn1, runEffectFn1)
+import Foreign (Foreign, readString, unsafeToForeign)
+import Foreign.Index ((!))
 import Prim.Boolean (True)
 import Test.Postgres.Behavioral as Behavioral
 import Test.Postgres.Schema as Schema
 import Test.Spec (Spec, around, describe, it)
 import Test.Spec.Assertions (shouldEqual, shouldSatisfy)
-import Test.Spec.Config (defaultConfig)
-import Test.Spec.Reporter.Console (consoleReporter)
-import Test.Spec.Runner (runSpec')
 import Type.Function (type (#))
 import Type.Prelude (Proxy(..))
 import Type.Proxy (Proxy)
-import Unsafe.Coerce (unsafeCoerce)
 import Yoga.Postgres as PG
-import Yoga.Postgres.Schema (class CreateTableDDL, AutoIncrement, Default, DefaultExpr, PrimaryKey, Table, Unique, createTableDDLIfNotExists)
+import Yoga.Postgres.Schema (class CreateTableDDL, createTableDDL, AutoIncrement, Default, DefaultExpr, PrimaryKey, Table, Unique, createTableDDLIfNotExists)
 import Yoga.Test.Docker as Docker
+import Yoga.TableConstraint 
 
-main :: Effect Unit
-main = launchAff_ do
-  liftEffect $ log "\nStarting Postgres Integration Tests (with Docker)\n"
+-- | Helpers
+foreign import logRecordsImpl :: EffectFn1 (Array Foreign) Unit 
 
-  bracket
-    ( do
-        liftEffect $ log "Starting Postgres and waiting for it to be ready..."
-        Docker.startService (Docker.ComposeFile "docker-compose.test.yml") (Docker.Timeout (Milliseconds 30000.0))
-        liftEffect $ log "Postgres is ready!\n"
-    )
-    ( \_ -> do
-        liftEffect $ log "Cleanup attempting now"
-        Docker.stopService (Docker.ComposeFile "docker-compose.test.yml")
-        liftEffect $ log "Cleanup complete\n"
-    )
-    (\_ -> do 
-        liftEffect $ log "Running tests..."
-        runSpec' (defaultConfig { exit = false }) [consoleReporter] spec)
+logRecords :: Array Foreign -> Effect Unit
+logRecords = runEffectFn1 logRecordsImpl
 
-runTestsOnDBSvc :: (PG.Connection -> Aff Unit) -> Effect Unit
-runTestsOnDBSvc runTests = launchAff_ do
-  liftEffect $ log "\nStarting Postgres Integration Tests (with Docker)\n"
-  bracket startDBSvcImp (run runTests) (\_ ->killDBSvcImp)
-  where
-    run dbtests _ = affLog "Running tests..." *> withPostgres dbtests
+affLog :: String -> Aff Unit
+affLog = liftEffect <<< log
 
+exec :: (PG.Connection -> Aff Unit) -> Effect Unit
+exec = launchAff_ <<< withDatabase
+
+-- | DB helpers
 startDBSvc :: Effect Unit
 startDBSvc = launchAff_ startDBSvcImp
 
@@ -77,7 +64,7 @@ killDBSvcImp = do
   affLog "Cleanup complete\n"
 
 withDatabase :: (PG.Connection -> Aff Unit) -> Aff Unit
-withDatabase test = do
+withDatabase runDBActions = do
   conn <- liftEffect $ PG.postgres
     { host: testHost
     , port: testPort
@@ -86,14 +73,12 @@ withDatabase test = do
     , password: testPassword
     }
   -- Clean up test tables before each test
-  test conn
+  runDBActions conn
   void $ PG.end conn
 
-runDBAction :: (PG.Connection -> Aff Unit) -> Effect Unit
-runDBAction = launchAff_ <<< withDatabase
-
-affLog :: String -> Aff Unit
-affLog = liftEffect <<< log
+getPgErrorCode :: Error -> Maybe String
+getPgErrorCode err =
+  hush $ runExcept (unsafeToForeign err ! "code" >>= readString)
 
 -- Test configuration
 testHost :: PG.PostgresHost
@@ -122,11 +107,11 @@ withPostgres test = do
     , password: testPassword
     }
   -- Clean up test tables before each test
-  _ <- try $ PG.executeSimple (PG.SQL "DROP TABLE IF EXISTS test_users CASCADE") conn
-  _ <- try $ PG.executeSimple (PG.SQL "DROP TABLE IF EXISTS test_posts CASCADE") conn
+  _ <- try $ execSQL "DROP TABLE IF EXISTS test_users CASCADE" conn
+  _ <- try $ execSQL "DROP TABLE IF EXISTS test_posts CASCADE" conn
   test conn
-  _ <- PG.end conn
-  pure unit
+  void $ PG.end conn
+
 
 -- Helper to check if value is Left (for use with shouldSatisfy)
 isLeft :: forall a b. Either a b -> Boolean
@@ -163,34 +148,35 @@ type TestUsersTable = Table "test_users"
   , created_at :: DateTime # DefaultExpr "now()"
   )
 
-
 setupTestTableTyped :: PG.Connection -> Aff Unit
-setupTestTableTyped conn = do
-  void $ PG.executeSimple
-    (PG.SQL $createTableDDLIfNotExists @TestUsersTable)
-    conn  
+setupTestTableTyped conn = execSQL (createTableDDLIfNotExists @TestUsersTable) conn
+
+execSQL :: String -> PG.Connection -> Aff Unit
+execSQL sql conn = void $ PG.executeSimple (PG.SQL sql) conn
 
 -- Helper to set up table with constraints
 setupTableWithConstraints :: PG.Connection -> Aff Unit
-setupTableWithConstraints conn = do
-  _ <- PG.executeSimple
-    ( PG.SQL
-        """
+setupTableWithConstraints conn = flip execSQL conn
+  """
     CREATE TABLE test_users (
       id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
       email TEXT UNIQUE NOT NULL,
-      name TEXT NOT NULL
+      age INTEGER,
+      active BOOLEAN DEFAULT true,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
   """
-    )
-    conn
-  pure unit
-
+  
 -- | Typed Version
 type TestUsersTableConstrained = Table "test_users" 
   ( id :: Int # PrimaryKey # AutoIncrement
-  , email :: String # Unique
   , name :: String
+  , email :: String # Unique
+  , age :: Maybe Int
+  , active :: Boolean # Default True
+  --, metadata :: Jsonb
+  , created_at :: DateTime # DefaultExpr "now()"
   )
 
 testUsers :: Proxy TestUsersTable
@@ -199,36 +185,28 @@ testUsers = Proxy
 testUsersConstrained :: Proxy TestUsersTableConstrained
 testUsersConstrained = Proxy
 
-class DropTableDDL :: Type -> Constraint
-class DropTableDDL a where
-  dropTableIfExistsDDL :: String
-instance IsSymbol name => DropTableDDL (Table name cols) where
-  dropTableIfExistsDDL = do
-    let tableName = reflectSymbol (Proxy :: Proxy name)
-    "DROP TABLE IF EXISTS " <> tableName <> " CASCADE"
+dropAndCreateTableIfExists :: forall @table rows. IsTableDDL table rows => PG.Connection -> Aff Unit
+dropAndCreateTableIfExists conn = void $ execSQL (dropTableIfExistsDDL @table) conn *> execSQL (createTableDDL @table) conn
 
-class IsTableDDL :: Type -> Constraint
-class IsTableDDL a where
-  createTable :: Proxy a -> PG.Connection -> Aff Unit
-  dropTableIfExists :: Proxy a -> PG.Connection -> Aff Unit
+createTestUsersUniqueConstraintTable :: PG.Connection -> Aff Unit
+createTestUsersUniqueConstraintTable conn = void 
+   $ execSQL (dropTableIfExistsDDL @TestUsersTable) conn 
+  *> execSQL (createTableWithUniqueConstraint @TestUsersTable "unique_name_and_email" (Proxy @"(name,age)")) conn
 
-instance (DropTableDDL table, CreateTableDDL table) => IsTableDDL table where
-  createTable _ conn = do
-    void $ PG.executeSimple (PG.SQL $ createTableDDLIfNotExists @table) conn
-  dropTableIfExists _ conn = do
-    void $ PG.executeSimple (PG.SQL $ dropTableIfExistsDDL @table) conn
+createTestUsersConstrainedTable :: PG.Connection -> Aff Unit
+createTestUsersConstrainedTable conn = dropAndCreateTableIfExists @TestUsersTableConstrained conn
 
-dropAndCreateTableIfExists :: forall table. IsTableDDL table => Proxy table -> PG.Connection -> Aff Unit
-dropAndCreateTableIfExists _ conn = void $ dropTableIfExists (Proxy @table) conn *> createTable (Proxy @table) conn
+dropTestUsersConstrainedTable :: PG.Connection -> Aff Unit
+dropTestUsersConstrainedTable conn = execSQL (dropTableIfExistsDDL @TestUsersTableConstrained) conn
 
-setupTableWithConstraintsTyped :: PG.Connection -> Aff Unit
-setupTableWithConstraintsTyped conn = do
-  void $ PG.executeSimple
-    (PG.SQL $createTableDDLIfNotExists @TestUsersTableConstrained)
-    conn  
+createTestUsersTable :: PG.Connection -> Aff Unit
+createTestUsersTable conn = dropAndCreateTableIfExists @TestUsersTable conn
 
-insertTestUsers :: String -> Int -> String -> PG.Connection -> Aff Unit
-insertTestUsers name age email conn = do
+dropTestUsersTable :: PG.Connection -> Aff Unit
+dropTestUsersTable conn = execSQL (dropTableIfExistsDDL @TestUsersTable) conn
+
+insertTestUser :: String -> Int -> String -> PG.Connection -> Aff Unit
+insertTestUser name age email conn = do
   void $ PG.execute 
       (PG.SQL "INSERT INTO test_users (name, email, age) VALUES ($1, $2, $3)")
       [ PG.toPGValue name
@@ -239,7 +217,7 @@ insertTestUsers name age email conn = do
 
 insertManyTestUsers :: Array (String /\ Int /\ String) -> PG.Connection -> Aff Unit
 insertManyTestUsers records conn = 
-  flip traverse_ records \(name /\ age /\ email) -> insertTestUsers name age email conn
+  flip traverse_ records \(name /\ age /\ email) -> insertTestUser name age email conn
 
 users :: Array (String /\ Int /\ String)
 users =
@@ -260,9 +238,30 @@ queryAllTestUsers :: PG.Connection -> Aff Unit
 queryAllTestUsers conn = do
   result <- PG.querySimple (PG.SQL "SELECT * FROM test_users") conn
   affLog $ "All test users count: " <> show result.count
-  -- affLog $ "All test users records: " <> (show $ map convert result.rows)
-  -- where convert :: Foreign -> String
-  --       convert = unsafeCoerce
+  affLog $ "All test users records: "
+  liftEffect $ logRecords result.rows
+
+tryRawSQLQuery :: String -> PG.Connection -> Aff Unit
+tryRawSQLQuery sql conn = do
+  reportResult <=< attempt $ PG.querySimple (PG.SQL sql) conn
+  
+queryAllTestUsersCustomError :: PG.Connection -> Aff Unit
+queryAllTestUsersCustomError conn = do
+  reportResult <=< attempt $ PG.querySimple (PG.SQL "SELECT * FROM test_users") conn
+
+reportResult :: Either Error PG.QueryResult -> Aff Unit
+reportResult = either reportError reportResponse
+
+reportResponse :: PG.QueryResult -> Aff Unit
+reportResponse {count, rows} = do
+  affLog $ "Response count: " <> show count
+  affLog $ "Response records: "
+  liftEffect $ logRecords rows
+
+reportError :: Error -> Aff Unit
+reportError err = do
+  affLog $ "Error occurred while querying test users. Error code: " <> fromMaybe "Unknown error" (getPgErrorCode err)
+  affLog $ "Error Details: " <> show err
 
 dbInsertTest :: PG.Connection -> Aff Unit
 dbInsertTest conn = do

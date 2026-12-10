@@ -1,6 +1,7 @@
 module Yoga.TableConstraint where
 
 import Prelude
+
 import Data.Array (intercalate, null)
 import Data.DateTime (DateTime)
 import Data.String.CodeUnits as SCU
@@ -18,6 +19,23 @@ import Type.Function (type (#), type ($))
 import Type.Proxy (Proxy(..))
 import Yoga.Postgres.Schema (class CreateTableDDL, AutoIncrement, Jsonb, PrimaryKey, Table, createTableDDL)
 
+class DropTableDDL :: Type -> Constraint
+class DropTableDDL a where
+  dropTableIfExistsDDL :: String
+
+instance IsSymbol name => DropTableDDL (Table name cols) where
+  dropTableIfExistsDDL = do
+    let tableName = reflectSymbol (Proxy :: Proxy name)
+    "DROP TABLE IF EXISTS " <> tableName <> " CASCADE"
+
+class TableRows :: Type -> Row Type -> Constraint
+class TableRows table rows | table -> rows
+instance TableRows (Table name rows) rows
+
+class IsTableDDL :: Type -> Row Type -> Constraint
+class (TableRows table rows, DropTableDDL table, CreateTableDDL table) <= IsTableDDL table rows
+instance (TableRows table rows, DropTableDDL table, CreateTableDDL table) => IsTableDDL table rows
+
 type EventsTable = Table "events"
   ( id :: Int # PrimaryKey # AutoIncrement
   , title :: String
@@ -28,37 +46,35 @@ type EventsTable = Table "events"
   )
 
 -- what we're making
-createTableWithUniqueConstraint :: forall input name rows result 
+createTableWithUniqueConstraint :: forall input @table result rows
    . Parse input ParseColumnNames Unit result Unit 
   => FailOnFail result
   => ValidateColumns result rows
   => EvalColumnNames result 
-  => CreateTableDDL (Table name rows)
+  => IsTableDDL table rows
   => String
-  -> Proxy (Table name rows)
   -> Proxy input 
   -> String
-createTableWithUniqueConstraint constraintName _ _ = do
-  let ddl = createTableDDL @(Table name rows)
+createTableWithUniqueConstraint constraintName _ = do
+  let ddl = createTableDDL @table
       columnNames = evalColumnNames (Proxy @result)
       constraint = if null columnNames then "" else ", CONSTRAINT " <> constraintName <> " UNIQUE (" <> intercalate ", " columnNames <> "))"
   SCU.dropRight 1 ddl <> constraint
 
-createTableWithUniqueConstraintIfNotExists :: forall input name rows result 
+createTableWithUniqueConstraintIfNotExists :: forall input @table rows result 
    . Parse input ParseColumnNames Unit result Unit 
   => FailOnFail result
   => ValidateColumns result rows
   => EvalColumnNames result 
-  => CreateTableDDL (Table name rows)
+  => IsTableDDL table rows
   => String
-  -> Proxy (Table name rows)
   -> Proxy input 
   -> String
-createTableWithUniqueConstraintIfNotExists constraintName _ _ = do
-  let ddl = createTableDDL @(Table name rows)
+createTableWithUniqueConstraintIfNotExists constraintName _ = do
+  let ddl = createTableDDL @table
       columnNames = evalColumnNames (Proxy @result)
       constraint = if null columnNames then "" else ", CONSTRAINT " <> constraintName <> " UNIQUE (" <> intercalate ", " columnNames <> "))"
-      clippedDDL = SCU.dropRight 1 $ SCU.drop 12 ddl-- drop 12 from front to add IF NOT EXISTS command, drop 1 from end to add unique table constraint
+      clippedDDL = SCU.dropRight 1 $ SCU.drop 12 ddl -- drop 12 from front to add IF NOT EXISTS command, drop 1 from end to add unique table constraint
   "CREATE TABLE IF NOT EXISTS" <> clippedDDL <> constraint
 
 createTableDDLIfNotExists :: forall @a. CreateTableDDL a => String
@@ -67,10 +83,10 @@ createTableDDLIfNotExists = do
   "CREATE TABLE IF NOT EXISTS" <> SCU.drop 12 ddl
 
 testTable :: String
-testTable = createTableWithUniqueConstraint "my constraint" (Proxy @EventsTable) (Proxy @"(id, title, view_count)")
+testTable = createTableWithUniqueConstraint @EventsTable "my constraint"  (Proxy @"(id, title, view_count)")
 
 testTableIfNotExists :: String
-testTableIfNotExists = createTableWithUniqueConstraintIfNotExists "my constraint" (Proxy @EventsTable) (Proxy @"(id, title, view_count)")
+testTableIfNotExists = createTableWithUniqueConstraintIfNotExists @EventsTable "my constraint"  (Proxy @"(id, title, view_count)")
 
 -- convert parsed type-level input to term-level array 
 class EvalColumnNames :: Type -> Constraint
