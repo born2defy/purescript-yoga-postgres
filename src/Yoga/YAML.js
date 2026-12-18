@@ -12,7 +12,3 @@ export const loadImpl = (left) => (right) => (str) => {
 export const dumpImpl = (foreignVal) => {
   return dump(foreignVal);
 };
-
-export const unsafeShowParseResult = (result) => {
-    console.log(JSON.stringify(result, null, 2));
-};

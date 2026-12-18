@@ -77,11 +77,6 @@ createTableWithUniqueConstraintIfNotExists constraintName _ = do
       clippedDDL = SCU.dropRight 1 $ SCU.drop 12 ddl -- drop 12 from front to add IF NOT EXISTS command, drop 1 from end to add unique table constraint
   "CREATE TABLE IF NOT EXISTS" <> clippedDDL <> constraint
 
-createTableDDLIfNotExists :: forall @a. CreateTableDDL a => String
-createTableDDLIfNotExists = do
-  let ddl = createTableDDL @a
-  "CREATE TABLE IF NOT EXISTS" <> SCU.drop 12 ddl
-
 testTable :: String
 testTable = createTableWithUniqueConstraint @EventsTable "my constraint"  (Proxy @"(id, title, view_count)")
 

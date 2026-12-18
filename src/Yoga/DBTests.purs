@@ -3,16 +3,19 @@ module Yoga.DBTests where
 import Prelude
 
 import Control.Monad.Except (runExcept)
-import Data.DateTime (DateTime)
+import Data.DateTime (DateTime, time)
 import Data.Either (Either(..), either, hush)
 import Data.Foldable (traverse_)
+import Data.Formatter.DateTime as F
+import Data.List (fromFoldable)
 import Data.Maybe (Maybe(..), fromMaybe)
-import Data.Symbol (class IsSymbol, reflectSymbol)
+import Data.Newtype (un)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Tuple.Nested (type (/\), (/\))
 import Effect (Effect)
 import Effect.Aff (Aff, Error, attempt, launchAff_, throwError, try)
 import Effect.Class (liftEffect)
+import Effect.Class.Console (logShow)
 import Effect.Console (log)
 import Effect.Exception (error)
 import Effect.Uncurried (EffectFn1, runEffectFn1)
@@ -27,11 +30,10 @@ import Type.Function (type (#))
 import Type.Prelude (Proxy(..))
 import Type.Proxy (Proxy)
 import Yoga.Postgres as PG
-import Yoga.Postgres.Schema (class CreateTableDDL, createTableDDL, AutoIncrement, Default, DefaultExpr, PrimaryKey, Table, Unique, createTableDDLIfNotExists)
+import Yoga.Postgres.Schema (AutoIncrement, Default, DefaultExpr, PrimaryKey, Q, Table, TimestampTZ(..), Unique, createTableDDL, createTableDDLIfNotExists, from, orderBy, runQuery, select)
+import Yoga.TableConstraint (class IsTableDDL, createTableWithUniqueConstraint, dropTableIfExistsDDL)
 import Yoga.Test.Docker as Docker
-import Yoga.TableConstraint 
 
--- | Helpers
 foreign import logRecordsImpl :: EffectFn1 (Array Foreign) Unit 
 
 logRecords :: Array Foreign -> Effect Unit
@@ -42,6 +44,23 @@ affLog = liftEffect <<< log
 
 exec :: (PG.Connection -> Aff Unit) -> Effect Unit
 exec = launchAff_ <<< withDatabase
+
+-- Type-safe reusable Formatter (no Either wrapper needed when formatting)
+myFormatter :: F.Formatter
+myFormatter = fromFoldable
+  [ F.YearFull
+  , F.Placeholder "-"
+  , F.MonthTwoDigits
+  , F.Placeholder "-"
+  , F.DayOfMonthTwoDigits
+  , F.Placeholder " "
+  , F.Hours24
+  , F.Placeholder ":"
+  , F.MinutesTwoDigits
+  ]
+
+formatDate :: DateTime -> String
+formatDate dt = F.format myFormatter dt
 
 -- | DB helpers
 startDBSvc :: Effect Unit
@@ -169,21 +188,23 @@ setupTableWithConstraints conn = flip execSQL conn
   """
   
 -- | Typed Version
-type TestUsersTableConstrained = Table "test_users" 
+type TestUsersTableConstrained = Table "test_users" TestUsersTableConstrainedRows
+
+type TestUsersTableConstrainedRows = 
   ( id :: Int # PrimaryKey # AutoIncrement
   , name :: String
   , email :: String # Unique
   , age :: Maybe Int
   , active :: Boolean # Default True
   --, metadata :: Jsonb
-  , created_at :: DateTime # DefaultExpr "now()"
+  , created_at :: TimestampTZ # DefaultExpr "now()"
   )
 
-testUsers :: Proxy TestUsersTable
-testUsers = Proxy
+testUsersTable :: Proxy TestUsersTable
+testUsersTable = Proxy
 
-testUsersConstrained :: Proxy TestUsersTableConstrained
-testUsersConstrained = Proxy
+testUsersConstrainedTable :: Proxy TestUsersTableConstrained
+testUsersConstrainedTable = Proxy
 
 dropAndCreateTableIfExists :: forall @table rows. IsTableDDL table rows => PG.Connection -> Aff Unit
 dropAndCreateTableIfExists conn = void $ execSQL (dropTableIfExistsDDL @table) conn *> execSQL (createTableDDL @table) conn
@@ -191,7 +212,7 @@ dropAndCreateTableIfExists conn = void $ execSQL (dropTableIfExistsDDL @table) c
 createTestUsersUniqueConstraintTable :: PG.Connection -> Aff Unit
 createTestUsersUniqueConstraintTable conn = void 
    $ execSQL (dropTableIfExistsDDL @TestUsersTable) conn 
-  *> execSQL (createTableWithUniqueConstraint @TestUsersTable "unique_name_and_email" (Proxy @"(name,age)")) conn
+  *> execSQL (createTableWithUniqueConstraint @TestUsersTable "unique_name_and_age" (Proxy @"(name,age)")) conn
 
 createTestUsersConstrainedTable :: PG.Connection -> Aff Unit
 createTestUsersConstrainedTable conn = dropAndCreateTableIfExists @TestUsersTableConstrained conn
@@ -234,12 +255,23 @@ users =
   , "Kyle"        /\ 97 /\ "kyle@example.com"
   ]
 
+
 queryAllTestUsers :: PG.Connection -> Aff Unit
 queryAllTestUsers conn = do
   result <- PG.querySimple (PG.SQL "SELECT * FROM test_users") conn
-  affLog $ "All test users count: " <> show result.count
   affLog $ "All test users records: "
   liftEffect $ logRecords result.rows
+  affLog $ "All test users count: " <> show result.count
+
+queryAllTestUsersTyped :: PG.Connection -> Aff Unit
+queryAllTestUsersTyped conn = do
+  result <- countQuery # runQuery conn {} 
+  let formatted = map (\o -> o {created_at = formatDate $ un TimestampTZ o.created_at}) result
+  traverse_ logShow formatted
+
+-- Q tables result params stage
+countQuery ::  Q _ (id :: Int, name :: String, email :: String, created_at :: TimestampTZ) _ _
+countQuery = from (Proxy @TestUsersTableConstrained) # select @"id, name, email, created_at" # orderBy @"name DESC" 
 
 tryRawSQLQuery :: String -> PG.Connection -> Aff Unit
 tryRawSQLQuery sql conn = do

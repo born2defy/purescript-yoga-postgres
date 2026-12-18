@@ -33,6 +33,9 @@
               "foreign": ">=7.0.0 <8.0.0"
             },
             {
+              "formatters": ">=8.0.0 <9.0.0"
+            },
+            {
               "heterogeneous": ">=0.7.0 <0.8.0"
             },
             {
@@ -426,6 +429,32 @@
         "aff",
         "prelude",
         "transformers"
+      ]
+    },
+    "formatters": {
+      "type": "registry",
+      "version": "8.0.0",
+      "integrity": "sha256-ikgqjALAvI2DOhx0wG5odbl0d65u9zf2DCyc2+I4nq0=",
+      "dependencies": [
+        "arrays",
+        "bifunctors",
+        "control",
+        "datetime",
+        "either",
+        "enums",
+        "foldable-traversable",
+        "integers",
+        "lists",
+        "maybe",
+        "newtype",
+        "numbers",
+        "ordered-collections",
+        "parsing",
+        "partial",
+        "prelude",
+        "strings",
+        "transformers",
+        "tuples"
       ]
     },
     "free": {
@@ -837,6 +866,38 @@
         "transformers"
       ]
     },
+    "parsing": {
+      "type": "registry",
+      "version": "11.0.1",
+      "integrity": "sha256-B8Gnnw5nZYc/fj7YoAoYXY8nGVMGdt67gEt45XWaIxM=",
+      "dependencies": [
+        "arrays",
+        "control",
+        "effect",
+        "either",
+        "enums",
+        "foldable-traversable",
+        "functions",
+        "identity",
+        "integers",
+        "lazy",
+        "lists",
+        "maybe",
+        "newtype",
+        "nullable",
+        "numbers",
+        "partial",
+        "prelude",
+        "st",
+        "strings",
+        "tailrec",
+        "transformers",
+        "tuples",
+        "unfoldable",
+        "unicode",
+        "unsafe-coerce"
+      ]
+    },
     "partial": {
       "type": "registry",
       "version": "4.0.1",
@@ -1083,6 +1144,21 @@
         "partial",
         "prelude",
         "tuples"
+      ]
+    },
+    "unicode": {
+      "type": "registry",
+      "version": "6.0.1",
+      "integrity": "sha256-PKZ6jlDD9WwYeTyiRGt/UXsRcPtAIonbhTqPwklQfrc=",
+      "dependencies": [
+        "arrays",
+        "enums",
+        "integers",
+        "maybe",
+        "partial",
+        "prelude",
+        "strings",
+        "unsafe-coerce"
       ]
     },
     "unsafe-coerce": {

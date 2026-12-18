@@ -5,8 +5,8 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: test_playground
-    ports:
-      - "5434:5432"
+    ports: 
+      - "5434:5432" # hyphen starts a list of items
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 2s
